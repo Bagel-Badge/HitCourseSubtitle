@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.8.0
+// @version      0.8.1
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
@@ -386,7 +386,10 @@
   const tabButton = tab.firstElementChild;
   tabButton.id = tabId;
   tabButton.setAttribute('aria-controls', id);
-  tabButton.addEventListener('click', () => setOpen(true));
+  tabButton.addEventListener('click', event => {
+    setOpen(true);
+    if (event.detail) list.focus({ preventScroll: true });
+  });
   tabButton.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -1572,6 +1575,56 @@
     updateActive();
   }
 
+  function playbackShortcut(event) {
+    if (![' ', 'ArrowLeft', 'ArrowRight'].includes(event.key) || event.defaultPrevented ||
+        event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const target = event.composedPath()[0];
+    // 只在播放区域、页面空白或字幕列表接管快捷键，表单、标签页和弹窗使用原有键盘行为。
+    const session = getSession();
+    const onVideo = session.playerRoot?.contains(target) && !target.closest?.(
+      'button,input,select,textarea,a,summary,[contenteditable],[role="button"],[role="slider"],[role="dialog"]');
+    if (target !== document.body && target !== document.documentElement && target !== list && !onVideo) return;
+    const player = session.playerRoot?.player;
+    const videos = session.playerRoot ? all('video', session.playerRoot) : [];
+    const primary = videos[0];
+    let apply;
+    if (event.key === ' ') {
+      const paused = typeof player?.paused === 'function' ? player.paused() : primary?.paused;
+      if (typeof paused !== 'boolean') return;
+      const method = paused ? 'play' : 'pause';
+      const media = typeof player?.[method] === 'function' ? [player] : videos;
+      if (!media.length) return;
+      apply = () => {
+        if (!event.repeat) for (const item of media) Promise.resolve(item[method]()).catch(() => {});
+      };
+    } else {
+      const hasClock = typeof player?.currentTime === 'function';
+      const time = hasClock ? player.currentTime() : primary?.currentTime;
+      if (!Number.isFinite(time)) return;
+      const duration = typeof player?.duration === 'function' ? player.duration() : primary?.duration;
+      const end = Number.isFinite(duration) && duration >= 0 ? duration : Infinity;
+      const next = Math.min(end, Math.max(0, time + (event.key === 'ArrowLeft' ? -5 : 5)));
+      apply = () => {
+        if (hasClock) player.currentTime(next);
+        else for (const video of videos) video.currentTime = next;
+        updateActive();
+      };
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    handledPlaybackKeys.add(event.key);
+    apply();
+  }
+
+  const handledPlaybackKeys = new Set();
+  window.addEventListener('keydown', playbackShortcut, true);
+  window.addEventListener('keyup', event => {
+    if (!handledPlaybackKeys.delete(event.key)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  window.addEventListener('blur', () => handledPlaybackKeys.clear());
+
   function formatShortTime(seconds) {
     const whole = Math.floor(seconds);
     const parts = [Math.floor(whole / 60) % 60, whole % 60];
@@ -1700,6 +1753,13 @@
       case 'txt': exportSubtitles('txt'); break;
       case 'srt': exportSubtitles('srt'); break;
       case 'json': exportSubtitles('json'); break;
+    }
+  });
+  root.addEventListener('click', event => {
+    // 鼠标操作后让焦点回到字幕列表，键盘操作按钮时保留焦点和原生激活行为。
+    if (event.detail && state.open && event.target.closest(
+      '[data-rate],.hcst-row,.hcst-pin,.hcst-view input,[data-action="toggle"],[data-action="follow"],[data-action="refresh"],[data-action="ai-run"]')) {
+      list.focus({ preventScroll: true });
     }
   });
   document.addEventListener('pointerdown', (event) => {
