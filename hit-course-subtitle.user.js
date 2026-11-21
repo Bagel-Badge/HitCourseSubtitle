@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.8.1
+// @version      0.8.2
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
@@ -213,6 +213,9 @@
       overscroll-behavior: contain; padding-bottom: 12px; outline-offset: -2px;
       scrollbar-width: thin; scrollbar-color: #d8dbe0 transparent;
     }
+    /* 为首尾字幕留出滚动余量，使它们也能到达列表中央。 */
+    #${id} .hcst-list.hcst-centered:not(:empty)::before,
+    #${id} .hcst-list.hcst-centered:not(:empty)::after { content: ''; display: block; height: 50%; }
     #${id} .hcst-row {
       position: relative; display: grid; align-items: baseline; gap: 10px;
       grid-template-columns: var(--hcst-time-width, 2.25rem) minmax(0, 1fr);
@@ -347,7 +350,10 @@
   const rail = find('.hcst-rail', root);
   const legend = find('.hcst-legend', root);
   let markerFrame = 0;
-  new ResizeObserver(scheduleMarkers).observe(list);
+  new ResizeObserver(() => {
+    if (state.open && state.follow) centerFollowRow(state.active);
+    scheduleMarkers();
+  }).observe(list);
   const formats = find('.hcst-formats', root);
   const speedOptions = find('.hcst-speed-options', root);
   const speedButtons = all('[data-rate]', speedOptions);
@@ -1272,6 +1278,7 @@
     search.value = '';
     state.matchIndex = -1;
     state.follow = true;
+    list.classList.remove('hcst-centered');
     list.scrollTop = 0;
     if (state.open) render();
   }
@@ -1410,6 +1417,7 @@
       for (let i = cue.index; i <= (cue.last || cue.index); i++) state.rows.set(i - 1, row);
       fragment.append(row);
     });
+    if (query || !fragment.childElementCount) list.classList.remove('hcst-centered');
     list.replaceChildren(fragment);
     scheduleMarkers();
     trackSelect.replaceChildren(...state.tracks.map(({ track }, index) => {
@@ -1484,6 +1492,15 @@
     rail.replaceChildren(fragment);
   }
 
+  function centerFollowRow(row) {
+    if (!row) return;
+    if (!list.classList.contains('hcst-centered')) {
+      list.classList.add('hcst-centered');
+      scheduleMarkers();
+    }
+    list.scrollTop = row.offsetTop + (row.offsetHeight - list.clientHeight) / 2;
+  }
+
   function showRow(row) {
     if (!row) return;
     // 只滚动字幕列表，避免把播放页或其他侧栏一起滚走。
@@ -1551,7 +1568,7 @@
     state.active = row;
     if (row) {
       row.setAttribute('aria-current', 'true');
-      if (state.follow) showRow(row);
+      if (state.follow) centerFollowRow(row);
     }
   }
 
@@ -1746,7 +1763,7 @@
           const { player, video } = state.session;
           const time = player?.currentTime?.() ?? video?.currentTime ?? 0;
           const upcoming = state.cues.findIndex((cue) => cue.start >= time);
-          showRow(state.active || state.rows.get(upcoming < 0 ? state.cues.length - 1 : upcoming));
+          centerFollowRow(state.active || state.rows.get(upcoming < 0 ? state.cues.length - 1 : upcoming));
         }
         break;
       case 'md': exportSubtitles('md'); break;
@@ -1796,4 +1813,3 @@
     syncSubtitles();
   }, 750);
 })();
-
