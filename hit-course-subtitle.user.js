@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.8.2
+// @version      0.8.3
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
@@ -1003,8 +1003,10 @@
     let cleanup = () => {};
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
+      // Tampermonkey 会对相同 URL 的请求排队。片段用于区分并发尝试，HTTP 接口仍收到原地址。
+      const url = config.parallelPolish ? config.url + '#hcst-' + crypto.randomUUID() : config.url;
       const request = GM_xmlhttpRequest({
-        method: 'POST', url: config.url, anonymous: true, redirect: 'error',
+        method: 'POST', url, anonymous: true, redirect: 'error',
         headers: { 'Content-Type': 'application/json', ...(config.key ? { Authorization: 'Bearer ' + config.key } : {}) },
         data: JSON.stringify({ model: config.model, stream: false,
           ...(config.jsonMode ? { response_format: { type: 'json_object' } } : {}),
@@ -1238,6 +1240,7 @@
         }
       }
       const workers = Math.min(batchConcurrency(config), pending.length);
+      config.parallelPolish = workers > 1;
       await Promise.all(Array.from({ length: workers }, worker));
       if (job === current && progressFrame) {
         cancelAnimationFrame(progressFrame);
@@ -1250,7 +1253,7 @@
       aiStatus.textContent = '正在按全课原字幕复核重点…';
       const rows = results.flatMap(batch => batch.rows);
       const paragraphs = reviewParagraphs(cues, rows);
-      const reviewConfig = { ...config, jsonMode: false, idList: true };
+      const reviewConfig = { ...config, parallelPolish: false, jsonMode: false, idList: true };
       const ids = await requestChecked(reviewConfig, reviewPrompt, { paragraphs }, signal, data => selectedCueIds(data, rows));
       signal.throwIfAborted();
       GM_setValue(key + '-original-review', ids);
