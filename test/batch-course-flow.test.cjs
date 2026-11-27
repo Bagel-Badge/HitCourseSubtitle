@@ -163,11 +163,21 @@ test('全课面板先确认费用，暂停后刷新只补缺，批量结果可�
   const bar = page.getByRole('progressbar', { name: '进度' });
   assert.deepEqual(await bar.evaluate(element => [element.getAttribute('aria-valuenow'),
     element.getAttribute('aria-valuemax'), element.getAttribute('aria-valuetext')]), ['0', '1', '0 / 1 节']);
+  // 当前小节按批显示进度：共 2 批，第 1 批已保存，第 2 批请求挂起；总进度条计入半节。
+  const lessonBar = page.getByRole('progressbar', { name: '本节批次' });
+  await page.waitForFunction(() => document.querySelector('.hcst-batch-lesson-head b')?.textContent === '1 / 2 批');
+  assert.deepEqual(await lessonBar.evaluate(element => [element.getAttribute('aria-valuenow'),
+    element.getAttribute('aria-valuemax'), element.getAttribute('aria-valuetext')]), ['1', '2', '1 / 2 批']);
+  assert.equal(await bar.evaluate(element => element.style.getPropertyValue('--p')), '0.5');
+  assert.match(await page.locator('.hcst-batch-lesson-note').innerText(), /^正在润色剩余 1 批 · 本节用时 0:0\d$/);
+  assert.match(await rows.nth(1).locator('.hcst-batch-badge').innerText(), /^整理中 1 \/ 2 批$/);
+  assert.equal(await rows.nth(1).locator('.hcst-batch-badge').getAttribute('data-tone'), 'active');
   await page.getByRole('button', { name: '暂停整理', exact: true }).click();
   await page.getByText(/整理已暂停/).waitFor();
   assert.equal((await page.locator('.hcst-batch-summary').innerText()).replace(/\s+/g, ' '),
     '本轮未全部完成 已完成 0 节 失败 0 节 待继续 1 节');
   assert.match(await rows.nth(1).innerText(), /部分完成/);
+  assert.equal(await page.locator('.hcst-batch-lesson').isHidden(), true);
   assert.deepEqual(await page.evaluate(() => GM_getValue('hcst-batch-course-course').pending), ['class/pending']);
 
   await page.reload();

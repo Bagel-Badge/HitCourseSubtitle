@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.9.0
+// @version      0.9.1
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
@@ -35,7 +35,8 @@
     module.exports = { normalizeCues, splitBatches, validateBatch, parseAiEndpoint, formatSrtTime,
       readModelReply, reviewParagraphs, selectedCueIds, activeIndex, markdownNotes, requestChecked,
       parseCourseDirectory, parseReplayLessons, normalizeApiSubtitles, readSubtitlePage, buildZip,
-      estimateBatchTokens, cleanFilename, subtitleCacheKey, readAiRecord, organizeLesson, buildBatchFiles };
+      estimateBatchTokens, cleanFilename, subtitleCacheKey, readAiRecord, organizeLesson, buildBatchFiles,
+      batchLessonDetail };
     return;
   }
 
@@ -2135,9 +2136,17 @@
     const { signal } = controller;
     course.task = { controller, mode: 'organizing' };
     // 本轮整理的结构化计数，进度条、ARIA 与结束摘要共用。
-    const counts = { mode: 'organizing', done: 0, failed: 0, total: candidates.length, current: '' };
+    const counts = { mode: 'organizing', done: 0, failed: 0, total: candidates.length, current: '', currentId: '',
+      lesson: null, config };
     course.progress = counts;
     renderBatchPanel(course);
+    // 批次完成时合并到下一帧刷新；每秒刷新一次用时和限流等待，长时间没有批次完成时也能看出仍在进行。
+    let frame = 0;
+    const refresh = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; updateBatchPanel(course); });
+    };
+    const ticker = setInterval(() => { if (counts.lesson && course.dialog.open) refresh(); }, 1000);
     const pending = new Set(candidates.map(lesson => lesson.id));
     const persist = () => {
       if (pending.size) GM_setValue(course.storageKey, { pending: [...pending] });
@@ -2157,10 +2166,23 @@
         }
         lesson.error = '';
         counts.current = lesson.title;
-        course.message = '正在整理 ' + (index + 1) + ' / ' + candidates.length + ' · ' + lesson.title;
+        counts.currentId = lesson.id;
+        const record = lesson.record;
+        const live = { phase: 'waiting', saved: record.results.filter(Boolean).length, total: record.batches.length,
+          startedAt: Date.now() };
+        counts.lesson = live;
+        course.message = '正在整理 ' + lesson.title;
         updateBatchPanel(course);
         try {
-          await organizeLesson(lesson.cues, lesson.record, config, [course.title, lesson.title].join(' '), signal);
+          await organizeLesson(lesson.cues, record, config, [course.title, lesson.title].join(' '), signal, () => {
+            live.phase = 'polish';
+            live.saved = record.results.filter(Boolean).length;
+            refresh();
+          }, () => {
+            live.phase = 'review';
+            live.saved = record.results.filter(Boolean).length;
+            refresh();
+          });
           pending.delete(lesson.id);
           persist();
           counts.done++;
@@ -2171,6 +2193,8 @@
           if ([401, 403].includes(error.status)) throw new Error('AI API 鉴权失败。请检查 API 设置后继续。');
           if (error.status === 429) throw new Error('AI API 仍在限流，已暂停。请稍后继续。');
         } finally {
+          counts.lesson = null;
+          counts.currentId = '';
           if (!job && progress?.key === lesson.record.key) {
             void restoreAi(state.cues, state.session.key);
           }
@@ -2191,7 +2215,11 @@
       course.blocked = Boolean(error.login);
       course.message = signal.aborted ? '整理已暂停，已保存的批次可继续使用。' : error.message;
     } finally {
+      clearInterval(ticker);
+      cancelAnimationFrame(frame);
       counts.current = '';
+      counts.currentId = '';
+      counts.lesson = null;
       course.task = null;
       renderBatchPanel(course);
     }
@@ -2283,6 +2311,13 @@
       background: var(--a); transition: width .3s ease; }
     .hcst-batch-bar.hcst-batch-indeterminate i { width: 30%; animation: hcst-batch-slide 1.2s ease-in-out infinite; }
     @keyframes hcst-batch-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+    .hcst-batch-lesson { display: grid; gap: 4px; margin-top: 2px; padding-top: 8px; border-top: 1px dashed var(--line); }
+    .hcst-batch-lesson-head { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--sub); }
+    .hcst-batch-lesson-head b { margin-inline-start: auto; font-weight: 500; color: var(--ink);
+      font-variant-numeric: tabular-nums; }
+    .hcst-batch-bar.hcst-batch-bar-sub { height: 4px; }
+    .hcst-batch-lesson-note { margin: 0; font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; }
+    .hcst-batch-lesson-note[data-tone=warn] { color: var(--warn); }
     .hcst-batch-stats { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--sub);
       font-variant-numeric: tabular-nums; }
     .hcst-batch-stats:empty { display: none; }
@@ -2325,6 +2360,8 @@
     .hcst-batch-time:empty { display: none; }
     .hcst-batch-badge { flex: none; padding: 0 8px; border-radius: 10px; font-size: 12px; line-height: 20px;
       font-weight: 500; white-space: nowrap; background: var(--soft); color: var(--sub); }
+    .hcst-batch-badge[data-tone=active] { background: color-mix(in srgb, var(--a) 12%, #fff); color: var(--a);
+      font-variant-numeric: tabular-nums; }
     .hcst-batch-badge[data-tone=done] { background: var(--ok-soft); color: var(--ok); }
     .hcst-batch-badge[data-tone=partial] { background: var(--warn-soft); color: var(--warn); }
     .hcst-batch-badge[data-tone=failed] { background: var(--bad-soft); color: var(--bad); }
@@ -2447,6 +2484,11 @@
         <section class="hcst-batch-progress" aria-label="进度" hidden>
           <div class="hcst-batch-progress-head"><b></b><span></span></div>
           <div class="hcst-batch-bar" role="progressbar" aria-label="进度"><i></i></div>
+          <div class="hcst-batch-lesson" hidden>
+            <div class="hcst-batch-lesson-head"><span>本节批次</span><b></b></div>
+            <div class="hcst-batch-bar hcst-batch-bar-sub" role="progressbar" aria-label="本节批次"><i></i></div>
+            <p class="hcst-batch-lesson-note"></p>
+          </div>
           <p class="hcst-batch-stats"></p>
         </section>
         <p class="hcst-batch-status" role="status"></p>
@@ -2665,14 +2707,14 @@
     course.view = { ...course.view, lessons: course.lessons, count: course.lessons.length, rows, groups };
   }
 
-  function syncBatchRow(view, locked) {
+  function syncBatchRow(view, locked, live = null) {
     const { lesson, row, input, badge, note } = view;
     const status = lessonStatus(lesson);
     input.checked = lesson.selected;
     input.disabled = locked;
     row.classList.toggle('hcst-batch-selected', Boolean(lesson.selected));
-    badge.textContent = status;
-    badge.dataset.tone = batchStatusTone[status];
+    badge.textContent = live ? live.badge : status;
+    badge.dataset.tone = live ? 'active' : batchStatusTone[status];
     const detail = lesson.error ? 'error:' + lesson.error : lesson.reason || '';
     if (detail === view.detail) return;
     view.detail = detail;
@@ -2698,14 +2740,36 @@
     }
     if (task?.mode === 'organizing' && counts?.mode === 'organizing') {
       const result = batchRunResult(counts);
+      const live = counts.lesson;
+      const share = live?.total ? live.saved / live.total : 0;
       return { title: '正在整理', count: result.done + ' / ' + result.total + ' 节', value: result.done, total: result.total,
-        current: counts.current,
+        fill: Math.min(1, (result.done + result.failed + share) / result.total),
+        current: counts.current, lesson: live && batchLessonDetail(live, counts.config),
         stats: ['已完成 ' + result.done, '失败 ' + result.failed, '剩余 ' + result.left, '关闭面板不会中断整理'] };
     }
     if (task?.mode === 'organizing') return { title: '正在整理', stats: [] };
     if (task?.mode === 'planning') return { title: '正在估算用量', stats: [] };
     if (task?.mode === 'exporting') return { title: '正在打包 ZIP', stats: [] };
     return null;
+  }
+
+  function batchElapsed(ms) {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  }
+
+  // 当前小节的批次进度文字，与单节面板的「已保存 x / y 批」口径一致。
+  function batchLessonDetail(live, config, now = Date.now()) {
+    const count = live.saved + ' / ' + live.total + ' 批';
+    const wait = config?.cooldown > now ? Math.ceil((config.cooldown - now) / 1000) : 0;
+    const phase = live.phase === 'review' ? '批次已完成，正在按全课原字幕复核重点'
+      : live.phase === 'waiting' ? '正在准备…' : '正在润色剩余 ' + (live.total - live.saved) + ' 批';
+    return {
+      count, value: live.saved, total: live.total,
+      badge: live.phase === 'review' ? '复核重点' : '整理中 ' + count,
+      note: [wait ? '接口限流，约 ' + wait + ' 秒后重试' : phase, '本节用时 ' + batchElapsed(now - live.startedAt)].join(' · '),
+      tone: wait ? 'warn' : '',
+    };
   }
 
   function batchRunResult({ done, failed, total }) {
@@ -2721,7 +2785,9 @@
 
     const view = course.view;
     if (!view || view.lessons !== course.lessons || view.count !== course.lessons.length) buildBatchList(course);
-    for (const row of course.view.rows) syncBatchRow(row, locked);
+    const live = task?.mode === 'organizing' && course.progress?.lesson
+      ? { id: course.progress.currentId, ...batchLessonDetail(course.progress.lesson, course.progress.config) } : null;
+    for (const row of course.view.rows) syncBatchRow(row, locked, live?.id === row.lesson.id ? live : null);
     for (const group of course.view.groups) {
       const picked = group.items.filter(lesson => lesson.selected).length;
       group.toggle.checked = picked === group.items.length;
@@ -2735,7 +2801,8 @@
 
     // 进度卡片：读取、整理、估算、打包时显示，状态文字放进卡片里，避免两处重复。
     const status = find('.hcst-batch-status', dialog);
-    status.textContent = course.message;
+    // 内容不变时不重写，避免读屏软件每秒重复播报。
+    if (status.textContent !== course.message) status.textContent = course.message;
     status.dataset.tone = course.blocked || /失败|失效|鉴权|限流|另一个标签页|缺少/.test(course.message) ? 'error' : '';
     const progressCard = find('.hcst-batch-progress', dialog);
     const progress = batchProgress(course);
@@ -2743,13 +2810,13 @@
     // 读取阶段的状态文字与进度标题重复，只保留给读屏软件。
     status.classList.toggle('hcst-batch-sr', task?.mode === 'loading');
     if (progress) {
-      progressCard.insertBefore(status, find('.hcst-batch-stats', progressCard));
+      progressCard.insertBefore(status, find('.hcst-batch-lesson', progressCard));
       find('.hcst-batch-progress-head b', progressCard).textContent = progress.title;
       find('.hcst-batch-progress-head span', progressCard).textContent = progress.count || '';
       const bar = find('.hcst-batch-bar', progressCard);
       const known = progress.total > 0;
       bar.classList.toggle('hcst-batch-indeterminate', !known);
-      bar.style.setProperty('--p', known ? progress.value / progress.total : 0);
+      bar.style.setProperty('--p', known ? progress.fill ?? progress.value / progress.total : 0);
       if (known) {
         bar.setAttribute('aria-valuemin', '0');
         bar.setAttribute('aria-valuemax', String(progress.total));
@@ -2757,6 +2824,21 @@
         bar.setAttribute('aria-valuetext', progress.count);
       } else ['aria-valuemin', 'aria-valuemax', 'aria-valuenow', 'aria-valuetext'].forEach(name => bar.removeAttribute(name));
       find('.hcst-batch-stats', progressCard).textContent = progress.stats.join(' · ');
+      const lessonBox = find('.hcst-batch-lesson', progressCard);
+      const detail = progress.lesson;
+      lessonBox.hidden = !detail;
+      if (detail) {
+        find('.hcst-batch-lesson-head b', lessonBox).textContent = detail.count;
+        const sub = find('.hcst-batch-bar-sub', lessonBox);
+        sub.style.setProperty('--p', detail.total ? detail.value / detail.total : 0);
+        sub.setAttribute('aria-valuemin', '0');
+        sub.setAttribute('aria-valuemax', String(detail.total));
+        sub.setAttribute('aria-valuenow', String(detail.value));
+        sub.setAttribute('aria-valuetext', detail.count);
+        const note = find('.hcst-batch-lesson-note', lessonBox);
+        note.textContent = detail.note;
+        note.dataset.tone = detail.tone;
+      }
     } else progressCard.after(status);
 
     // 整理结束后的本轮结果摘要。

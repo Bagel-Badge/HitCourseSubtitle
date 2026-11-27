@@ -6,7 +6,7 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const {
   parseCourseDirectory, parseReplayLessons, normalizeApiSubtitles, normalizeCues, subtitleCacheKey,
-  readSubtitlePage, estimateBatchTokens, splitBatches, cleanFilename, buildZip, buildBatchFiles,
+  readSubtitlePage, estimateBatchTokens, splitBatches, cleanFilename, buildZip, buildBatchFiles, batchLessonDetail,
 } = require('../hit-course-subtitle.user.js');
 
 test('课程目录只收录有回放的次课并去重，小节采用首路视频和实际节次', () => {
@@ -120,4 +120,21 @@ test('标准 ZIP 解压器验证中文文件名、内容和 CRC', async t => {
     '    assert z.read(z.namelist()[1]) == b""',
   ].join('\n'), archive], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('批量整理的当前小节按批显示进度、复核阶段、限流等待和用时', () => {
+  const now = 1_000_000;
+  const polish = batchLessonDetail({ phase: 'polish', saved: 3, total: 8, startedAt: now - 75_000 }, {}, now);
+  assert.equal(polish.count, '3 / 8 批');
+  assert.equal(polish.badge, '整理中 3 / 8 批');
+  assert.equal(polish.note, '正在润色剩余 5 批 · 本节用时 1:15');
+  assert.equal(polish.tone, '');
+  const waiting = batchLessonDetail({ phase: 'polish', saved: 3, total: 8, startedAt: now }, { cooldown: now + 12_400 }, now);
+  assert.equal(waiting.note, '接口限流，约 13 秒后重试 · 本节用时 0:00');
+  assert.equal(waiting.tone, 'warn');
+  const review = batchLessonDetail({ phase: 'review', saved: 8, total: 8, startedAt: now - 3_661_000 }, {}, now);
+  assert.equal(review.badge, '复核重点');
+  assert.equal(review.note, '批次已完成，正在按全课原字幕复核重点 · 本节用时 61:01');
+  assert.equal(batchLessonDetail({ phase: 'waiting', saved: 0, total: 2, startedAt: now }, null, now).note,
+    '正在准备… · 本节用时 0:00');
 });
