@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.12.0
+// @version      0.13.0
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
+// @match        https://course.hitwh.edu.cn/uc/config-login*
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_listValues
@@ -37,6 +38,28 @@
       parseCourseDirectory, parseReplayLessons, normalizeApiSubtitles, readSubtitlePage, buildZip,
       estimateBatchTokens, cleanFilename, subtitleCacheKey, readAiRecord, organizeLesson, buildBatchFiles,
       batchLessonDetail };
+    return;
+  }
+
+  const retryKey = 'hcst-login-attempt';
+  const resumeKey = 'hcst-login-resume';
+  const retryDelay = 5 * 60 * 1000;
+  if (location.pathname === '/uc/config-login') {
+    // 仅对返回本站回放的登录请求选择学校入口，其他登录场景保持原样。
+    if (window.top !== window || !GM_getValue('auto-login', false)) return;
+    const target = new URLSearchParams(location.search).get('redirect_url');
+    if (!target) return;
+    let dest;
+    try { dest = new URL(target, location.origin); } catch { return; }
+    if (dest.origin !== location.origin || dest.pathname !== '/kindlink/frontend/player' ||
+        dest.username || dest.password || !dest.searchParams.has('luboCourseId')) return;
+    if (Date.now() - Number(sessionStorage.getItem(retryKey)) < retryDelay) return;
+    const button = document.querySelector('#PortalLocal');
+    if (document.querySelector('#LoginAgreementCheckbox:not(:checked)')) return;
+    if (button?.textContent.trim().startsWith('统一身份账号登录')) {
+      sessionStorage.setItem(retryKey, String(Date.now()));
+      button.click();
+    }
     return;
   }
 
@@ -832,6 +855,8 @@
             <label class="switch">保持登录<input type="checkbox" name="keepLogin"></label>
             <p>播放、批量整理或近期操作时，每 5 分钟读取课程目录，尝试延长登录。平台仍可能要求重新登录。</p>
             <p data-login-status role="status"></p>
+            <label class="switch">过期后自动登录<input type="checkbox" name="autoLogin"></label>
+            <p>自动选择学校统一身份登录并尝试恢复进度。学校要求验证时仍需手动完成。开启后同时启用保持登录。</p>
           </fieldset>
           <fieldset>
             <legend>全课</legend>
@@ -902,6 +927,16 @@
       applyWatermarkSetting(watermark.checked);
     };
     const keepLogin = find('[name=keepLogin]', general);
+    const autoLogin = find('[name=autoLogin]', general);
+    autoLogin.checked = GM_getValue('auto-login', false);
+    autoLogin.onchange = () => {
+      loginPending = false;
+      GM_setValue('auto-login', autoLogin.checked);
+      if (autoLogin.checked) {
+        keepLogin.checked = true;
+        keepLogin.onchange();
+      }
+    };
     keepLogin.checked = GM_getValue('keep-login', false);
     const updateLoginStatus = () => {
       const note = find('[data-login-status]', general);
@@ -912,6 +947,11 @@
     loginEvents.addEventListener('change', updateLoginStatus);
     dialog.addEventListener('close', () => loginEvents.removeEventListener('change', updateLoginStatus));
     keepLogin.onchange = () => {
+      if (!keepLogin.checked && autoLogin.checked) {
+        loginPending = false;
+        autoLogin.checked = false;
+        GM_setValue('auto-login', false);
+      }
       GM_setValue('keep-login', keepLogin.checked);
       loginRequest?.abort();
       loginRequest = null;
@@ -1985,7 +2025,8 @@
     return sections.join('\n\n') + '\n';
   }
 
-  function siteLoginError() {
+  function siteLoginError(expired = true) {
+    if (expired && GM_getValue('auto-login', false)) loginPending = true;
     return Object.assign(new Error('课程站点登录或 CSRF 已失效，请重新登录后重试。'), { login: true });
   }
 
@@ -2006,7 +2047,7 @@
       body: body && JSON.stringify(body),
       signal,
     });
-    if (response.type === 'opaqueredirect' || [401, 403].includes(response.status)) throw siteLoginError();
+    if (response.type === 'opaqueredirect' || [401, 403].includes(response.status)) throw siteLoginError(response.status !== 403);
     if (!response.ok) throw new Error('课程站点请求失败（HTTP ' + response.status + '）');
     let payload;
     try { payload = await response.json(); }
@@ -2018,7 +2059,7 @@
     if (payload?.code == null && payload?.pageResult) return payload;
     const message = String(payload?.msg || payload?.message || '');
     if ([401, 403].includes(Number(payload?.code)) || /csrf|未登录|登录.*(?:过期|失效)|请.*登录/i.test(message)) {
-      throw siteLoginError();
+      throw siteLoginError(Number(payload?.code) === 401 || /未登录|登录.*(?:过期|失效)|请.*登录/i.test(message));
     }
     if (Number(payload?.code) !== 200) {
       throw new Error('课程接口返回代码 ' + (payload?.code ?? '未知') + (message ? '：' + message : ''));
@@ -2123,6 +2164,45 @@
   }
 
   const batchCourses = new Map();
+
+  let loginPending = false;
+  let returning = null;
+  try {
+    returning = JSON.parse(sessionStorage.getItem(resumeKey));
+    sessionStorage.removeItem(resumeKey);
+  } catch {}
+
+  function handleLogin() {
+    if (returning) {
+      const { url, time, playing, saved } = returning;
+      const { video, player, playerRoot } = getSession();
+      if (url !== location.href || Date.now() - saved > 1800000 || !Number.isFinite(time)) {
+        returning = null;
+      } else if (video?.readyState >= 1 && time < video.duration) {
+        returning = null;
+        if (typeof player?.currentTime === 'function') player.currentTime(time);
+        else for (const view of all('video', playerRoot)) view.currentTime = time;
+        if (playing) Promise.resolve(player?.play ? player.play() : video.play()).catch(() => {});
+      }
+    }
+    if (!loginPending) {
+      const notice = document.querySelector('[role="alert"], .kdl-message, .kdl-modal-confirm, .ant-message, .ant-modal-confirm');
+      if (!notice || !/登录状态已过期[，,]\s*请重新登录/.test(notice.textContent)) return;
+    }
+    if (window.top !== window || !GM_getValue('auto-login', false)) return;
+    // 等待整理任务结束，避免跳转中断正在写入的结果。
+    if (job || [...batchCourses.values()].some(course => course.task)) return;
+    loginPending = false;
+    if (!new URLSearchParams(location.search).has('luboCourseId') ||
+        Date.now() - Number(sessionStorage.getItem(retryKey)) < retryDelay) return;
+    const { video } = getSession();
+    if (video) sessionStorage.setItem(resumeKey, JSON.stringify({
+      url: location.href, time: video.currentTime, playing: !video.paused, saved: Date.now()
+    }));
+    const login = new URL('/uc/config-login', location.origin);
+    login.searchParams.set('redirect_url', location.href.slice(location.protocol.length));
+    location.replace(login.href);
+  }
 
   const loginEvents = new EventTarget();
   let loginStatus = '';
@@ -3156,5 +3236,6 @@
   window.addEventListener('popstate', () => syncSubtitles());
   window.setInterval(() => {
     syncSubtitles();
+    handleLogin();
   }, 750);
 })();
