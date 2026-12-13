@@ -1,13 +1,19 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.13.0
+// @version      0.14.0
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
 // @match        https://course.hitwh.edu.cn/uc/config-login*
+// @match        https://course.hitwh.edu.cn/kindlink/frontend/commonBoundary/loginExpired*
+// @match        https://course.hitwh.edu.cn/kindlink/frontend/coursePortal*
+// @match        https://course.hitwh.edu.cn/mf/edu-platform*
+// @match        https://ids.hit.edu.cn/authserver/login*
 // @run-at       document-idle
 // @grant        GM_getValue
+// @grant        GM_getTab
+// @grant        GM_saveTab
 // @grant        GM_listValues
 // @grant        GM_deleteValue
 // @grant        GM_setValue
@@ -44,24 +50,102 @@
   const retryKey = 'hcst-login-attempt';
   const resumeKey = 'hcst-login-resume';
   const retryDelay = 5 * 60 * 1000;
-  if (location.pathname === '/uc/config-login') {
-    // 仅对返回本站回放的登录请求选择学校入口，其他登录场景保持原样。
-    if (window.top !== window || !GM_getValue('auto-login', false)) return;
-    const target = new URLSearchParams(location.search).get('redirect_url');
-    if (!target) return;
+  const targetKey = 'hcst-login-target';
+  const snapshotKey = 'hcst-last-playback';
+  const expiredPath = '/kindlink/frontend/commonBoundary/loginExpired';
+  const loginPath = '/uc/config-login';
+  const enabled = () => window.top === window && GM_getValue('auto-login', false);
+  const cooling = () => Date.now() - Number(sessionStorage.getItem(retryKey)) < retryDelay;
+
+  function replayTarget(target) {
     let dest;
     try { dest = new URL(target, location.origin); } catch { return; }
     if (dest.origin !== location.origin || dest.pathname !== '/kindlink/frontend/player' ||
-        dest.username || dest.password || !dest.searchParams.has('luboCourseId')) return;
-    if (Date.now() - Number(sessionStorage.getItem(retryKey)) < retryDelay) return;
+        dest.username || dest.password || !dest.searchParams.get('luboCourseId')) return;
+    return dest;
+  }
+
+  function openLogin(dest) {
+    const login = new URL(loginPath, location.origin);
+    login.searchParams.set('redirect_url', dest.href.slice(dest.protocol.length));
+    location.replace(login.href);
+  }
+
+  function handlePortal() {
+    if (!enabled() || cooling()) return;
+    const dest = replayTarget(new URLSearchParams(location.search).get('redirect_url'));
+    if (!dest) return;
+    if (location.pathname === expiredPath) {
+      try {
+        const snapshot = JSON.parse(sessionStorage.getItem(snapshotKey));
+        if (snapshot?.url === dest.href && Date.now() - snapshot.saved < 60000) {
+          sessionStorage.setItem(resumeKey, JSON.stringify(snapshot));
+        }
+        sessionStorage.removeItem(snapshotKey);
+      } catch {}
+      return openLogin(dest);
+    }
     const button = document.querySelector('#PortalLocal');
     if (document.querySelector('#LoginAgreementCheckbox:not(:checked)')) return;
     if (button?.textContent.trim().startsWith('统一身份账号登录')) {
       sessionStorage.setItem(retryKey, String(Date.now()));
-      button.click();
+      sessionStorage.setItem(targetKey, dest.href);
+      if (GM_getValue('click-sso', false) && typeof GM_getTab === 'function' && typeof GM_saveTab === 'function') {
+        GM_getTab(tab => {
+          tab.hcstSso = Date.now();
+          GM_saveTab(tab);
+          button.click();
+        });
+      } else button.click();
     }
+  }
+
+  function handleSchoolLogin() {
+    if (!enabled() || !GM_getValue('click-sso', false) || typeof GM_getTab !== 'function' ||
+        typeof GM_saveTab !== 'function') return;
+    const service = new URLSearchParams(location.search).get('service');
+    const adapter = 'https://course.hitwh.edu.cn/uc/cas/adapter/HarbinInstituteTechnologyWeiHai/seewo/PincoTeacher';
+    if (service !== adapter && !service?.startsWith(adapter + '/')) return;
+    GM_getTab(tab => {
+      // 同一标签页一次性授权，仅接受刚从回放登录入口发起的请求。
+      const age = Date.now() - tab.hcstSso;
+      if (!(age >= 0 && age < 60000)) return;
+      delete tab.hcstSso;
+      GM_saveTab(tab);
+      const visible = el => el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+      const stop = () => clearInterval(timer);
+      const timer = setInterval(() => {
+        if (document.hidden) return;
+        const form = document.querySelector('form#pwdFromId');
+        if (!visible(form) || new URL(form.action).origin !== location.origin) return;
+        if ([...document.querySelectorAll('#captcha, #dynamicCode, #sliderCaptchaDiv, [role="alert"]')].some(visible)) return stop();
+        const button = form.querySelector('#login_submit');
+        // 只检查浏览器自动填充标记，绝不读取账号和密码的值。
+        if (!visible(button) || !visible(form.querySelector('#username:-webkit-autofill')) ||
+            !visible(form.querySelector('input[type=password]:-webkit-autofill'))) return;
+        stop();
+        if (enabled() && GM_getValue('click-sso', false)) button.click();
+      }, 400);
+      setTimeout(stop, 15000);
+      for (const event of ['pointerdown', 'keydown', 'pagehide']) window.addEventListener(event, stop, { once: true, capture: true });
+    });
+  }
+
+  if (location.hostname === 'ids.hit.edu.cn') {
+    if (location.pathname === '/authserver/login') handleSchoolLogin();
     return;
   }
+  if ([loginPath, expiredPath].includes(location.pathname)) {
+    handlePortal();
+    return;
+  }
+  if (/^\/(kindlink\/frontend\/coursePortal|mf\/edu-platform)(\/|$)/.test(location.pathname)) {
+    const dest = replayTarget(sessionStorage.getItem(targetKey));
+    sessionStorage.removeItem(targetKey);
+    if (dest && enabled() && cooling()) location.replace(dest.href);
+    return;
+  }
+  try { sessionStorage.removeItem(targetKey); } catch {}
 
   const id = 'hit-course-subtitle-timeline';
   const tabId = id + '-tab';
@@ -853,10 +937,12 @@
             <legend>播放</legend>
             <label class="switch">隐藏水印<input type="checkbox" name="watermark"></label>
             <label class="switch">保持登录<input type="checkbox" name="keepLogin"></label>
-            <p>播放、批量整理或近期操作时，每 5 分钟读取课程目录，尝试延长登录。平台仍可能要求重新登录。</p>
+            <p>使用回放时每 5 分钟读取课程目录，尝试延长登录。</p>
             <p data-login-status role="status"></p>
             <label class="switch">过期后自动登录<input type="checkbox" name="autoLogin"></label>
-            <p>自动选择学校统一身份登录并尝试恢复进度。学校要求验证时仍需手动完成。开启后同时启用保持登录。</p>
+            <p>同时开启保持登录，认证后尝试恢复播放进度。</p>
+            <label class="switch">自动点击统一认证登录<input type="checkbox" name="clickSso"></label>
+            <p>仅限个人设备。使用 Chrome 自动填充的账号登录一次，验证码需手动完成。</p>
           </fieldset>
           <fieldset>
             <legend>全课</legend>
@@ -929,9 +1015,18 @@
     const keepLogin = find('[name=keepLogin]', general);
     const autoLogin = find('[name=autoLogin]', general);
     autoLogin.checked = GM_getValue('auto-login', false);
+    const clickSso = find('[name=clickSso]', general);
+    clickSso.disabled = !autoLogin.checked;
+    clickSso.checked = autoLogin.checked && GM_getValue('click-sso', false);
+    clickSso.onchange = () => GM_setValue('click-sso', clickSso.checked);
     autoLogin.onchange = () => {
       loginPending = false;
       GM_setValue('auto-login', autoLogin.checked);
+      clickSso.disabled = !autoLogin.checked;
+      if (!autoLogin.checked) {
+        clickSso.checked = false;
+        GM_setValue('click-sso', false);
+      }
       if (autoLogin.checked) {
         keepLogin.checked = true;
         keepLogin.onchange();
@@ -948,9 +1043,8 @@
     dialog.addEventListener('close', () => loginEvents.removeEventListener('change', updateLoginStatus));
     keepLogin.onchange = () => {
       if (!keepLogin.checked && autoLogin.checked) {
-        loginPending = false;
         autoLogin.checked = false;
-        GM_setValue('auto-login', false);
+        autoLogin.onchange();
       }
       GM_setValue('keep-login', keepLogin.checked);
       loginRequest?.abort();
@@ -2166,6 +2260,14 @@
   const batchCourses = new Map();
 
   let loginPending = false;
+  let lastPlayback = null;
+  // 平台可能自行跳转到过期页，此时播放器已经被卸载。
+  function saveLastPlayback() {
+    if (lastPlayback && enabled()) {
+      try { sessionStorage.setItem(snapshotKey, JSON.stringify(lastPlayback)); } catch {}
+    }
+  }
+  window.addEventListener('pagehide', saveLastPlayback);
   let returning = null;
   try {
     returning = JSON.parse(sessionStorage.getItem(resumeKey));
@@ -2173,6 +2275,14 @@
   } catch {}
 
   function handleLogin() {
+    if (location.pathname === expiredPath) {
+      saveLastPlayback();
+      return handlePortal();
+    }
+    const activeVideo = getSession().video;
+    if (activeVideo?.readyState >= 1 && enabled()) {
+      lastPlayback = { url: location.href, time: activeVideo.currentTime, playing: !activeVideo.paused, saved: Date.now() };
+    }
     if (returning) {
       const { url, time, playing, saved } = returning;
       const { video, player, playerRoot } = getSession();
@@ -2199,9 +2309,7 @@
     if (video) sessionStorage.setItem(resumeKey, JSON.stringify({
       url: location.href, time: video.currentTime, playing: !video.paused, saved: Date.now()
     }));
-    const login = new URL('/uc/config-login', location.origin);
-    login.searchParams.set('redirect_url', location.href.slice(location.protocol.length));
-    location.replace(login.href);
+    openLogin(location);
   }
 
   const loginEvents = new EventTarget();

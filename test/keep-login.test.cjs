@@ -97,3 +97,65 @@ test('过期后选择统一认证，回到原课节恢复进度，并防止反�
   assert.equal(page.url(), loginUrl);
   assert.ok(await page.locator('#PortalLocal').isVisible());
 });
+
+test('独立过期页进入登录入口，认证落到首页后仅回跳一次', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const script = path.resolve(__dirname, '../hit-course-subtitle.user.js');
+  const origin = 'https://course.hitwh.edu.cn';
+  const player = origin + '/kindlink/frontend/player?luboCourseId=123&playType=portal';
+  const home = origin + '/kindlink/frontend/coursePortal/homePage';
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8',
+    body: '<button id="PortalLocal" onclick="location.replace(\'/kindlink/frontend/coursePortal/homePage\')">统一身份账号登录</button>' }));
+  await page.addInitScript(() => { window.GM_getValue = key => key === 'auto-login'; });
+  await page.goto(origin + '/kindlink/frontend/commonBoundary/loginExpired?redirect_url=' + encodeURIComponent(player.slice(6)));
+  await page.addScriptTag({ path: script });
+  await page.waitForURL('**/uc/config-login*', { timeout: 3000 });
+  await page.addScriptTag({ path: script });
+  await page.waitForURL(home, { timeout: 3000 });
+  await page.addScriptTag({ path: script });
+  await page.waitForURL(player, { timeout: 3000 });
+  await page.goto(home);
+  await page.addScriptTag({ path: script });
+  assert.equal(page.url(), home);
+});
+
+test('学校认证仅在回放发起、自动填充且没有验证码时点击一次', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const script = path.resolve(__dirname, '../hit-course-subtitle.user.js');
+  const adapter = 'https://course.hitwh.edu.cn/uc/cas/adapter/HarbinInstituteTechnologyWeiHai/seewo/PincoTeacher';
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html',
+    body: '<form id="pwdFromId" action="/authserver/login"><input id="username"><input type="password"><input id="captcha" hidden><a id="login_submit" onclick="window.clicks++">Login</a></form>' }));
+  await page.goto('https://ids.hit.edu.cn/authserver/login?service=' + encodeURIComponent(adapter + '/course'));
+  await page.evaluate(() => {
+    window.clicks = 0;
+    window.GM_getValue = () => true;
+    window.GM_getTab = fn => fn(window.tabData);
+    window.GM_saveTab = data => { window.tabData = data; };
+    window.tabData = {};
+    // 模拟浏览器的自动填充标记，不使用真实凭据。
+    const query = Element.prototype.querySelector;
+    Element.prototype.querySelector = function (selector) {
+      return query.call(this, selector.replace(':-webkit-autofill', '[data-filled]'));
+    };
+    window.setInterval = fn => { window.tick = fn; return 1; };
+    window.clearInterval = () => { window.tick = null; };
+  });
+  await page.addScriptTag({ path: script });
+  assert.equal(await page.evaluate(() => typeof window.tick), 'undefined');
+  await page.evaluate(() => { tabData.hcstSso = Date.now(); });
+  await page.addScriptTag({ path: script });
+  await page.evaluate(() => {
+    tick();
+    document.querySelectorAll('input').forEach(input => input.dataset.filled = '');
+    document.querySelector('#captcha').hidden = false;
+    tick();
+  });
+  assert.equal(await page.evaluate(() => clicks), 0);
+  await page.evaluate(() => { tabData.hcstSso = Date.now(); document.querySelector('#captcha').hidden = true; });
+  await page.addScriptTag({ path: script });
+  assert.deepEqual(await page.evaluate(() => { tick(); return [clicks, tick, Object.keys(tabData)]; }), [1, null, []]);
+});
