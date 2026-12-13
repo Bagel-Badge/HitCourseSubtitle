@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.10.0
+// @version      0.11.0
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
@@ -71,8 +71,6 @@
   style.textContent = `
     html.hcst-hide-watermark .multi-player-root > [id^="livod-player-watermark-container"],
     html.hcst-hide-watermark .multi-player-root .vjs-watermark { display: none !important; }
-    #${id} .hcst-watermark { display: flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
-    #${id} .hcst-watermark input { margin: 0; accent-color: var(--a); cursor: pointer; }
     .hcst-native-panel-hidden { display: none !important; }
     .hcst-open > .kdl-tabs-nav .kdl-tabs-ink-bar {
       left: var(--hcst-ink-left) !important;
@@ -347,15 +345,14 @@
         <span class="hcst-ai-hint">用 AI 润色字幕并标出重点</span>
         <span class="hcst-spacer"></span>
         <button type="button" class="hcst-run" data-action="ai-run">整理本节</button>
-        <button type="button" class="hcst-icon" data-action="ai-settings" aria-label="API 设置" title="API 设置">${icon('<path d="M4 7.5h9m4 0h3M4 16.5h3m4 0h9"/><circle cx="15" cy="7.5" r="2"/><circle cx="9" cy="16.5" r="2"/>')}</button>
+        <button type="button" class="hcst-icon" data-action="ai-settings" aria-label="设置" title="设置">${icon('<path d="M4 7.5h9m4 0h3M4 16.5h3m4 0h9"/><circle cx="15" cy="7.5" r="2"/><circle cx="9" cy="16.5" r="2"/>')}</button>
       </div>
       <div class="hcst-progress" hidden><i></i></div>
       <p class="hcst-ai-status" role="status"></p>
-      <div class="hcst-speed" role="group" aria-label="播放设置">
+      <div class="hcst-speed" role="group" aria-label="播放倍速">
         <span class="hcst-speed-label">倍速</span>
         <div class="hcst-speed-options">${speeds.map(rate =>
           `<button type="button" data-rate="${rate}" aria-pressed="false" disabled>${rate}x</button>`).join('')}</div>
-        <label class="hcst-watermark"><input type="checkbox">隐藏水印</label>
       </div>
       <div class="hcst-meta">
         <span class="hcst-count"></span>
@@ -385,17 +382,11 @@
   const formats = find('.hcst-formats', root);
   const speedOptions = find('.hcst-speed-options', root);
   const speedButtons = all('[data-rate]', speedOptions);
-  const hideWatermark = find('.hcst-watermark input', root);
-  hideWatermark.checked = GM_getValue('hide-watermark', true);
-  function applyWatermarkSetting() {
+  function applyWatermarkSetting(hidden) {
     // 切换课节会重建水印容器，样式按固定前缀匹配新节点。
-    document.documentElement.classList.toggle('hcst-hide-watermark', hideWatermark.checked);
+    document.documentElement.classList.toggle('hcst-hide-watermark', hidden);
   }
-  applyWatermarkSetting();
-  hideWatermark.addEventListener('change', () => {
-    applyWatermarkSetting();
-    GM_setValue('hide-watermark', hideWatermark.checked);
-  });
+  applyWatermarkSetting(GM_getValue('hide-watermark', true));
   const trackSelect = find('.hcst-track', root);
   const status = find('.hcst-status', root);
   const action = (name) => find('[data-action="' + name + '"]', root);
@@ -737,7 +728,7 @@
     return { chat, models: url.href, host: url.host };
   }
 
-  function configureAi() {
+  function openSettings(showAi = false) {
     const saved = GM_getValue('ai-config', {});
     const container = document.createElement('div');
     // 密钥输入框独立于播放器 DOM，已保存的密钥不回填到界面。
@@ -752,14 +743,23 @@
           box-shadow: 0 24px 64px rgba(31, 35, 41, .24), 0 2px 8px rgba(31, 35, 41, .08);
           font-family: inherit; font-size: 14px; line-height: 1.6; }
         dialog::backdrop { background: rgba(20, 22, 26, .42); }
-        header { padding: 22px 24px 4px; }
-        h2 { margin: 0; font-size: 17px; font-weight: 600; }
-        header p { margin: 4px 0 0; font-size: 13px; color: var(--sub); }
-        form { display: grid; gap: 16px; padding: 16px 24px 20px; }
+        header { display: flex; align-items: center; justify-content: space-between; padding: 16px 22px 12px; }
+        h2 { margin: 0; font-size: 18px; font-weight: 600; }
+        header button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; color: var(--sub); }
+        nav { display: flex; margin: 0 22px; padding: 3px; background: var(--soft); border-radius: 10px; }
+        nav button { flex: 1; border: 0; height: 32px; background: transparent; color: var(--sub); }
+        nav button[aria-pressed=true] { background: white; color: var(--a); font-weight: 600; box-shadow: 0 1px 4px #1f23291a; }
+        section, form { display: grid; gap: 16px; padding: 18px 22px 22px; }
+        .note { font-size: 12px; color: var(--sub); }
+        .switch { display: flex; align-items: center; justify-content: space-between; cursor: pointer; color: var(--ink); font-size: 14px; }
+        .switch input { appearance: none; margin: 0; padding: 3px; width: 36px; height: 21px; border-radius: 12px; background: #b9bfc9; cursor: pointer; }
+        .switch input:checked { background: var(--a); }
+        .switch input::before { content: ""; display: block; width: 15px; height: 15px; background: white; border-radius: 50%; }
+        .switch input:checked::before { transform: translateX(15px); }
         fieldset { display: grid; gap: 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
         /* 浮动后图例按普通标题排版，不会压在分隔线上 */
         legend { float: left; width: 100%; padding: 0; margin: 0 0 -2px; font-size: 13px; font-weight: 600; color: var(--sub); }
-        fieldset + fieldset, details + fieldset { padding-top: 16px; border-top: 1px solid var(--line); }
+        fieldset + fieldset { padding-top: 16px; border-top: 1px solid var(--line); }
         label { display: grid; gap: 4px; font-size: 13px; color: var(--sub); }
         small { color: var(--muted); font-size: 12px; }
         p { margin: 0; }
@@ -816,20 +816,48 @@
           .row button { justify-content: center; }
         }
       </style>
-      <dialog aria-labelledby="settings-title" aria-describedby="settings-note">
+      <dialog aria-labelledby="settings-title">
         <header>
-          <h2 id="settings-title">AI 整理设置</h2>
-          <p id="settings-note">整理时，本节字幕会发送到下方接口，用于润色和标注重点。</p>
+          <h2 id="settings-title">设置</h2>
+          <button type="button" data-close aria-label="关闭设置">${icon('<path d="m6 6 12 12M18 6 6 18"/>')}</button>
         </header>
-        <form autocomplete="off">
+        <nav aria-label="设置分类">
+          <button type="button" data-general>常规</button>
+          <button type="button" data-ai>AI 接口</button>
+        </nav>
+        <section>
+          <fieldset>
+            <legend>播放</legend>
+            <label class="switch">隐藏水印<input type="checkbox" name="watermark"></label>
+          </fieldset>
+          <fieldset>
+            <legend>全课</legend>
+            <div class="row">
+              <p id="batch-note">多节字幕与笔记可导出为 ZIP。</p>
+              <button type="button" data-batch-open aria-describedby="batch-note">${batchIcon}批量整理与导出</button>
+            </div>
+          </fieldset>
+          <details>
+            <summary>${icon('<path d="m9 6 6 6-6 6"/>')}已保存的整理<small data-cache-count></small></summary>
+            <div class="cache">
+              <p class="row"><span data-cache></span></p>
+              <div class="actions">
+                <button type="button" class="danger" data-clear-course>清除本节整理</button>
+                <button type="button" class="danger" data-clear-all>清除全部整理</button>
+              </div>
+            </div>
+          </details>
+        </section>
+        <form autocomplete="off" hidden>
           <fieldset>
             <legend>接口</legend>
-            <label>API 地址<input name="endpoint" type="url" required autofocus spellcheck="false"
-              placeholder="https://api.example.com/v1"><small>填写基础地址或完整的 Chat Completions 端点。</small></label>
+            <p class="note">使用 AI 整理时，所选字幕会发送到此接口。</p>
+            <label>API 地址<input name="endpoint" type="url" required spellcheck="false"
+              placeholder="https://api.example.com/v1"><small>支持基础地址或 Chat Completions 地址。</small></label>
             <label>API 密钥<input name="key" type="password" autocomplete="new-password"></label>
             <label class="check" hidden><input name="clear" type="checkbox">清除已保存的密钥</label>
             <div class="model">
-              <label>模型 ID<input name="model" required spellcheck="false" placeholder="输入模型 ID 或从列表选择"></label>
+              <label>模型 ID<input name="model" required spellcheck="false" placeholder="输入或选择模型"></label>
               <button type="button" data-load>获取模型列表</button>
             </div>
             <select aria-label="上游模型列表" hidden></select>
@@ -842,32 +870,34 @@
               <label>单次超时（秒）<input name="timeout" type="number" min="15" max="1800" required>
                 <small>15–1800 秒</small></label>
             </div>
-            <label class="check"><input name="jsonMode" type="checkbox">使用 JSON 输出模式</label>
-          </fieldset>
-          <!-- 「已保存的整理」紧跟「请求」，展开后清除按钮在常见窗口高度下无需滚动即可看到 -->
-          <details>
-            <summary>${icon('<path d="m9 6 6 6-6 6"/>')}已保存的整理<small data-cache-count></small></summary>
-            <div class="cache">
-              <p class="row"><span data-cache></span></p>
-              <div class="actions">
-                <button type="button" class="danger" data-clear-course>清除本节整理</button>
-                <button type="button" class="danger" data-clear-all>清除全部整理</button>
-              </div>
-            </div>
-          </details>
-          <fieldset>
-            <legend>全课</legend>
-            <div class="row">
-              <p id="batch-note">勾选本课程的多节回放，批量 AI 整理，或把字幕和复习笔记一起导出为 ZIP。</p>
-              <button type="button" data-batch-open aria-describedby="batch-note">${batchIcon}批量整理与导出</button>
-            </div>
+            <label class="switch">使用 JSON 输出模式<input name="jsonMode" type="checkbox"></label>
           </fieldset>
           <p role="status"></p>
-          <footer><button type="button" data-cancel>取消</button><button type="submit">保存</button></footer>
+          <footer><button type="button" data-cancel>取消</button><button type="submit">保存接口设置</button></footer>
         </form>
       </dialog>`;
     const dialog = find('dialog', shadow);
     const form = find('form', shadow);
+    const general = find('section', shadow);
+    const generalButton = find('[data-general]', shadow);
+    const aiButton = find('[data-ai]', shadow);
+    function selectPage(ai) {
+      general.hidden = ai;
+      form.hidden = !ai;
+      generalButton.setAttribute('aria-pressed', String(!ai));
+      aiButton.setAttribute('aria-pressed', String(ai));
+      dialog.scrollTop = 0;
+    }
+    generalButton.onclick = () => selectPage(false);
+    aiButton.onclick = () => selectPage(true);
+    find('[data-close]', shadow).onclick = () => dialog.close();
+    selectPage(showAi);
+    const watermark = find('[name=watermark]', general);
+    watermark.checked = GM_getValue('hide-watermark', true);
+    watermark.onchange = () => {
+      GM_setValue('hide-watermark', watermark.checked);
+      applyWatermarkSetting(watermark.checked);
+    };
     const endpoint = form.elements.namedItem('endpoint');
     const key = form.elements.namedItem('key');
     const model = form.elements.namedItem('model');
@@ -881,7 +911,7 @@
     find('[data-cache-count]', shadow).textContent = metadata.length + ' 条';
     const cacheGroup = find('details', shadow);
     cacheGroup.addEventListener('toggle', () => {
-      if (cacheGroup.open) find('.cache', cacheGroup).scrollIntoView({ block: 'nearest' });
+      if (cacheGroup.open) find('.cache', cacheGroup).scrollIntoView({ block: 'center' });
     });
     // 批量入口：先关闭设置（焦点交还给设置按钮），再打开批量面板；关闭批量面板后焦点回到设置按钮。
     find('[data-batch-open]', shadow).addEventListener('click', event => {
@@ -1017,6 +1047,7 @@
     updateConnection();
     document.body.append(container);
     dialog.showModal();
+    if (showAi) endpoint.focus();
   }
 
   function splitBatches(cues) {
@@ -1342,7 +1373,7 @@
     syncSubtitles();
     if (!progress || job || complete) return;
     const config = GM_getValue('ai-config', {});
-    if (!config.url || !config.model) { configureAi(); return; }
+    if (!config.url || !config.model) { openSettings(true); return; }
     config.jsonMode ??= true;
     config.lowTemperature = true;
     const current = new AbortController();
@@ -2618,7 +2649,7 @@
 
   async function planBatch(course, selected) {
     const config = GM_getValue('ai-config', {});
-    if (!config.url || !config.model) { configureAi(); return; }
+    if (!config.url || !config.model) { openSettings(true); return; }
     course.task = { mode: 'planning' };
     updateBatchPanel(course);
     try {
@@ -2986,7 +3017,7 @@
       return;
     }
     switch (event.target.closest('[data-action]')?.dataset.action) {
-      case 'ai-settings': if (event.isTrusted && !job) configureAi(); break;
+      case 'ai-settings': if (event.isTrusted && !job) openSettings(); break;
       case 'ai-run':
         if (!event.isTrusted) break;
         if (job) job.abort();
@@ -3021,7 +3052,7 @@
   root.addEventListener('click', event => {
     // 鼠标操作后让焦点回到字幕列表，键盘操作按钮时保留焦点和原生激活行为。
     if (event.detail && state.open && event.target.closest(
-      '[data-rate],.hcst-watermark input,.hcst-row,.hcst-pin,.hcst-view input,[data-action="toggle"],[data-action="follow"],[data-action="refresh"],[data-action="ai-run"]')) {
+      '[data-rate],.hcst-row,.hcst-pin,.hcst-view input,[data-action="toggle"],[data-action="follow"],[data-action="refresh"],[data-action="ai-run"]')) {
       list.focus({ preventScroll: true });
     }
   });

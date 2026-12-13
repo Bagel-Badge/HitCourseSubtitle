@@ -69,10 +69,10 @@ async function openBatch(page) {
   await openFromSettings(page);
 }
 
-// 批量入口只在 API 设置弹窗里：先打开设置，再点「批量整理与导出」。
+// 批量入口只在设置弹窗里：先打开设置，再点「批量整理与导出」。
 async function openFromSettings(page) {
-  await page.getByRole('button', { name: 'API 设置', exact: true }).click();
-  await page.getByRole('dialog', { name: 'AI 整理设置' }).getByRole('button', { name: '批量整理与导出', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('dialog', { name: '设置' }).getByRole('button', { name: '批量整理与导出', exact: true }).click();
 }
 
 test('短视口下预算卡的每一项都能滚动到可见，确认与取消按钮始终可见', async t => {
@@ -152,7 +152,7 @@ test('多个课程弹窗并存时 ARIA ID 各不相同，并指向各自弹窗�
   assert.deepEqual(errors, []);
 });
 
-test('「批量整理与导出」入口位于 API 设置弹窗，打开后关闭设置，关闭批量面板时焦点回到设置按钮', async t => {
+test('「批量整理与导出」入口位于设置弹窗，打开后关闭设置，关闭批量面板时焦点回到设置按钮', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const { page, errors, aiCalls } = await openPage(browser, { width: 1280, height: 800 });
@@ -169,13 +169,13 @@ test('「批量整理与导出」入口位于 API 设置弹窗，打开后关闭
   assert.equal(await panel.getByRole('button', { name: /批量整理|整理全课/ }).count(), 0);
   assert.equal(await page.getByRole('button', { name: '整理全课' }).count(), 0);
 
-  const settingsButton = page.getByRole('button', { name: 'API 设置', exact: true });
+  const settingsButton = page.getByRole('button', { name: '设置', exact: true });
   await settingsButton.click();
-  const settings = page.getByRole('dialog', { name: 'AI 整理设置' });
+  const settings = page.getByRole('dialog', { name: '设置' });
   await settings.waitFor();
-  // 「全课」分组与「接口」「请求」并列，并有一行说明。
+  // 常规和接口页分别提供两个分组。
   const groups = await settings.locator('fieldset > legend').allInnerTexts();
-  assert.deepEqual(groups, ['接口', '请求', '全课']);
+  assert.deepEqual(groups, ['播放', '全课', '接口', '请求']);
   const entry = settings.getByRole('group', { name: '全课' }).getByRole('button', { name: '批量整理与导出', exact: true });
   assert.match(await entry.getAttribute('aria-describedby').then(id => settings.locator('#' + id).innerText()), /导出为 ZIP/);
   // 已保存的整理：折叠标题、说明和两个危险按钮。
@@ -212,7 +212,7 @@ test('展开「已保存的整理」后清除按钮完整可见、可直接点�
       return r.height > 0 && r.top >= box.top && r.bottom <= Math.min(box.bottom, innerHeight) && hit === button;
     });
   });
-  for (const [height, scrolled] of [[700, false], [520, true]]) {
+  for (const [height, scrolled] of [[700, false], [300, true]]) {
     const { page, errors, aiCalls } = await openPage(browser, { width: 900, height });
     await page.goto(playerUrl('course'));
     await page.evaluate(() => {
@@ -220,8 +220,8 @@ test('展开「已保存的整理」后清除按钮完整可见、可直接点�
     });
     await page.addScriptTag({ path: script });
     await page.locator('[data-action="toggle"]').click();
-    await page.getByRole('button', { name: 'API 设置', exact: true }).click();
-    const settings = page.getByRole('dialog', { name: 'AI 整理设置' });
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: '设置' });
     await settings.waitFor();
     // 「已保存的整理」是弹窗中唯一的折叠分组。
     assert.equal(await settings.locator('details').count(), 1);

@@ -99,8 +99,8 @@ test('全课面板先确认费用，暂停后刷新只补缺，批量结果可�
     await page.evaluate(() => mountMockPlayer());
     await page.addScriptTag({ path: script });
     await page.locator('[data-action="toggle"]').click();
-    await page.getByRole('button', { name: 'API 设置', exact: true }).click();
-    await page.getByRole('dialog', { name: 'AI 整理设置' }).getByRole('button', { name: '批量整理与导出', exact: true }).click();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.getByRole('dialog', { name: '设置' }).getByRole('button', { name: '批量整理与导出', exact: true }).click();
     await page.locator('.hcst-batch-list .hcst-batch-row').first().waitFor();
   };
 
@@ -205,8 +205,8 @@ test('全课面板先确认费用，暂停后刷新只补缺，批量结果可�
 
   await dialog.getByRole('button', { name: '关闭' }).click();
   await page.locator('.hcst-ai-status').filter({ hasText: /整理完成/ }).waitFor();
-  await page.getByRole('button', { name: 'API 设置', exact: true }).click();
-  await page.getByRole('dialog', { name: 'AI 整理设置' }).getByRole('button', { name: '批量整理与导出', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('dialog', { name: '设置' }).getByRole('button', { name: '批量整理与导出', exact: true }).click();
   await dialog.waitFor();
   denySite = true;
   await dialog.getByRole('button', { name: '重新读取', exact: true }).click();
