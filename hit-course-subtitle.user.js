@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.11.0
+// @version      0.12.0
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
@@ -829,6 +829,9 @@
           <fieldset>
             <legend>播放</legend>
             <label class="switch">隐藏水印<input type="checkbox" name="watermark"></label>
+            <label class="switch">保持登录<input type="checkbox" name="keepLogin"></label>
+            <p>播放、批量整理或近期操作时，每 5 分钟读取课程目录，尝试延长登录。平台仍可能要求重新登录。</p>
+            <p data-login-status role="status"></p>
           </fieldset>
           <fieldset>
             <legend>全课</legend>
@@ -897,6 +900,26 @@
     watermark.onchange = () => {
       GM_setValue('hide-watermark', watermark.checked);
       applyWatermarkSetting(watermark.checked);
+    };
+    const keepLogin = find('[name=keepLogin]', general);
+    keepLogin.checked = GM_getValue('keep-login', false);
+    const updateLoginStatus = () => {
+      const note = find('[data-login-status]', general);
+      note.textContent = loginStatus;
+      note.hidden = !loginStatus;
+    };
+    updateLoginStatus();
+    loginEvents.addEventListener('change', updateLoginStatus);
+    dialog.addEventListener('close', () => loginEvents.removeEventListener('change', updateLoginStatus));
+    keepLogin.onchange = () => {
+      GM_setValue('keep-login', keepLogin.checked);
+      loginRequest?.abort();
+      loginRequest = null;
+      loginPaused = false;
+      lastLoginCheck = 0;
+      lastActivity = Date.now();
+      showLoginStatus('');
+      if (keepLogin.checked) void checkLogin();
     };
     const endpoint = form.elements.namedItem('endpoint');
     const key = form.elements.namedItem('key');
@@ -2101,6 +2124,45 @@
 
   const batchCourses = new Map();
 
+  const loginEvents = new EventTarget();
+  let loginStatus = '';
+  let loginPaused = false;
+  let loginRequest = null;
+  let lastLoginCheck = 0;
+  let lastActivity = Date.now();
+
+  function showLoginStatus(message) {
+    loginStatus = message;
+    loginEvents.dispatchEvent(new Event('change'));
+  }
+
+  // 只在使用回放时尝试续期，沿用浏览器的同源会话，不保存登录凭据。
+  async function checkLogin() {
+    const now = Date.now();
+    if (loginPaused || now - lastLoginCheck < 300000 || !GM_getValue('keep-login', false)) return;
+    const id = new URLSearchParams(location.search).get('luboCourseId');
+    if (!id) return showLoginStatus('当前地址缺少课程 ID，无法检查登录。');
+    const playing = Array.from(document.querySelectorAll('.multi-player-root video'))
+      .some(video => !video.paused && !video.ended);
+    if (!playing && !batchCourses.get(id)?.task && (document.hidden || now - lastActivity >= 600000)) return;
+    lastLoginCheck = now;
+    const controller = new AbortController();
+    loginRequest = controller;
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    showLoginStatus('正在检查登录状态…');
+    try {
+      await fetchCourseDirectory(id, controller.signal);
+      if (loginRequest === controller) showLoginStatus('上次成功读取目录 ' + new Date().toLocaleTimeString());
+    } catch (error) {
+      if (loginRequest !== controller) return;
+      loginPaused = Boolean(error.login);
+      showLoginStatus(loginPaused ? '登录或验证已失效，已暂停检查。请重新登录后刷新页面。' : '暂时无法读取目录，稍后重试。');
+    } finally {
+      clearTimeout(timeout);
+      if (loginRequest === controller) loginRequest = null;
+    }
+  }
+
   function fetchCourseDirectory(courseId, signal) {
     return courseRequest('/resource/v1/course/play/dir', signal, {
       courseUid: courseId, hasVideoNode: false, tileLeafNode: true, eduLessonTimeDesc: false,
@@ -3066,6 +3128,12 @@
     }
   });
 
+  for (const type of ['pointerdown', 'keydown', 'wheel']) {
+    document.addEventListener(type, event => {
+      if (event.isTrusted) lastActivity = Date.now();
+    }, { capture: true, passive: true });
+  }
+  window.setInterval(checkLogin, 30000);
   ensureMounted();
   syncSubtitles();
   new MutationObserver((records) => {
