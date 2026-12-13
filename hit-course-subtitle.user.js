@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         哈工大威海课程回放字幕时间轴
 // @namespace    https://course.hitwh.edu.cn/
-// @version      0.9.1
+// @version      0.10.0
 // @description  搜索课程回放字幕、跳转播放位置，导出字幕，按需用 AI 润色和标注重点
 // @author       Codex
 // @match        https://course.hitwh.edu.cn/kindlink/frontend/player*
@@ -69,6 +69,10 @@
   const style = document.createElement('style');
   style.id = id + '-style';
   style.textContent = `
+    html.hcst-hide-watermark .multi-player-root > [id^="livod-player-watermark-container"],
+    html.hcst-hide-watermark .multi-player-root .vjs-watermark { display: none !important; }
+    #${id} .hcst-watermark { display: flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
+    #${id} .hcst-watermark input { margin: 0; accent-color: var(--a); cursor: pointer; }
     .hcst-native-panel-hidden { display: none !important; }
     .hcst-open > .kdl-tabs-nav .kdl-tabs-ink-bar {
       left: var(--hcst-ink-left) !important;
@@ -347,10 +351,11 @@
       </div>
       <div class="hcst-progress" hidden><i></i></div>
       <p class="hcst-ai-status" role="status"></p>
-      <div class="hcst-speed" role="group" aria-label="播放倍速">
+      <div class="hcst-speed" role="group" aria-label="播放设置">
         <span class="hcst-speed-label">倍速</span>
         <div class="hcst-speed-options">${speeds.map(rate =>
           `<button type="button" data-rate="${rate}" aria-pressed="false" disabled>${rate}x</button>`).join('')}</div>
+        <label class="hcst-watermark"><input type="checkbox">隐藏水印</label>
       </div>
       <div class="hcst-meta">
         <span class="hcst-count"></span>
@@ -380,6 +385,17 @@
   const formats = find('.hcst-formats', root);
   const speedOptions = find('.hcst-speed-options', root);
   const speedButtons = all('[data-rate]', speedOptions);
+  const hideWatermark = find('.hcst-watermark input', root);
+  hideWatermark.checked = GM_getValue('hide-watermark', true);
+  function applyWatermarkSetting() {
+    // 切换课节会重建水印容器，样式按固定前缀匹配新节点。
+    document.documentElement.classList.toggle('hcst-hide-watermark', hideWatermark.checked);
+  }
+  applyWatermarkSetting();
+  hideWatermark.addEventListener('change', () => {
+    applyWatermarkSetting();
+    GM_setValue('hide-watermark', hideWatermark.checked);
+  });
   const trackSelect = find('.hcst-track', root);
   const status = find('.hcst-status', root);
   const action = (name) => find('[data-action="' + name + '"]', root);
@@ -3005,7 +3021,7 @@
   root.addEventListener('click', event => {
     // 鼠标操作后让焦点回到字幕列表，键盘操作按钮时保留焦点和原生激活行为。
     if (event.detail && state.open && event.target.closest(
-      '[data-rate],.hcst-row,.hcst-pin,.hcst-view input,[data-action="toggle"],[data-action="follow"],[data-action="refresh"],[data-action="ai-run"]')) {
+      '[data-rate],.hcst-watermark input,.hcst-row,.hcst-pin,.hcst-view input,[data-action="toggle"],[data-action="follow"],[data-action="refresh"],[data-action="ai-run"]')) {
       list.focus({ preventScroll: true });
     }
   });
