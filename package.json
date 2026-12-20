@@ -1,0 +1,6 @@
+{
+  "name": "hit-course-subtitle",
+  "private": true,
+  "scripts": { "test": "node --test" },
+  "devDependencies": { "playwright-core": "1.61.1" }
+}
